@@ -167,3 +167,4 @@ config.json
 main.spec
 
 *.xlsx
+*.log.*

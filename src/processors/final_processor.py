@@ -165,21 +165,27 @@ class PostProcessor:
              result,
              "TBC"
          )
-
-      
       col_name = Columns.PIER
       col = df[col_name]
-      
-      # Detectar los que tienen "/"
-      has_slash = col.astype("string").str.contains("/", na=False)
-      is_empty = col.isna()
-      
-      # Convertir columna a object (una sola vez)
-      df[col_name] = df[col_name].astype(object)
-      
-      # Sin slash y no vacío → convertir a entero
-      mask_number = ~has_slash & ~is_empty
-      df.loc[mask_number, col_name] = col[mask_number].astype(int)
+      s = (
+         col.astype("string")
+         .str.strip()
+         .str.replace(r"\s+", "", regex=True)
+      )
+      s = (
+         s.str.replace(r"[\\/\-_.:,;|]+", "/", regex=True)
+         .str.replace(r"/+", "/", regex=True)   # evitar //// 
+         .str.strip("/")                        # quitar / inicio/final
+      )
+      is_empty = s.isna() | (s == "")
+      is_valid = s.str.fullmatch(r"\d+(\/\d+)*", na=False)
+      is_pure_number = s.str.fullmatch(r"\d+", na=False)
+      df[col_name] = s.astype(object)
+      df.loc[~is_valid & ~is_empty, col_name] = None
+      df.loc[is_pure_number, col_name] = (
+          s[is_pure_number]
+          .astype(int)
+      )
       
       # Vacíos → "TBC"
       df.loc[is_empty, col_name] = "TBC"      

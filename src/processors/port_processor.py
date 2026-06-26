@@ -29,6 +29,7 @@ MAX_MT = Decimal("300000")
 MARGIN_THRESHOLD = Decimal("0.20")
 
 _SAILED_PRODUCT_EXEMPT = {
+   enums.CargoType.COAL.value : enums.CargoType.COAL.value,
    enums.CargoType.STEEL.value: enums.CargoType.STEEL.value,
    enums.CargoType.FERTILIZERS.value:enums.CargoType.FERTILIZERS.value,
    enums.CargoType.PROJECT_CARGO.value:'GENERAL CARGO',
@@ -36,6 +37,7 @@ _SAILED_PRODUCT_EXEMPT = {
 
 _SAILED_CHARTERER_EXEMPT = {
    enums.CargoType.STEEL.value,
+   enums.CargoType.COAL.value,
    enums.CargoType.FERTILIZERS.value,
    enums.CargoType.CLINKER_CEMENT.value,
    enums.CargoType.LIQUID_CHEMS.value,
@@ -237,8 +239,12 @@ def _validate_status(
       
       if exempt:
          if pd.isna(getattr(row, col_product)):
-            df.at[idx, col_product] = _SAILED_PRODUCT_EXEMPT[getattr(row, col_type)]
-            
+            prod_value = getattr(row, col_type)
+            if prod_value in _SAILED_PRODUCT_EXEMPT:
+               df.at[idx, col_product] = _SAILED_PRODUCT_EXEMPT[prod_value]
+            else:
+               logger.info(f'No has agregado este producto al mapeo %s ',prod_value)
+
          if pd.isna(getattr(row, col_mt_by_product)):
             df.at[idx, col_mt_by_product] = getattr(row, col_total_mt)
 
@@ -327,7 +333,6 @@ def _validate_cargo(
       report.add_warning(df.at[idx, col_vessel], int(idx), col_mt_by_product, mt, reason,WarningLevel.HIGH,WarningType.SUSPICIOUS_VALUE)
       logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, mt, reason )
       # mark(int(idx), col_product, col_mt_by_product)  
-
    # ── 4. TOTAL_MT rango ─────────────────────────────────────────────────
    # Si total_mt tuvo un problema de casteo, el valor va a quedar como NA
    total_dec_series = df[col_total_mt]
@@ -340,9 +345,7 @@ def _validate_cargo(
       report.add_error(df.at[idx, col_vessel], int(idx), col_total_mt, val, reason,ErrorType.INVALID_VALUE)
       logger.error('Indice %s | %s | %s | %s', idx, col_total_mt, val, reason, )
       mark(int(idx), col_total_mt)
-
    # 4.1 TOTAL_MT vs una unica cantidad en mt_by_product
-
    single_mt_multi_prod = (
       both_present
       & (mt_lists.str.len() == 1)
@@ -378,112 +381,141 @@ def _validate_cargo(
    # Solo filas donde ambas listas existen
    #explodable = both_present
    explodable = both_present & ~count_mismatch
-   df_exp = (
-      df.loc[explodable, [col_type, col_product, col_mt_by_product]]
-      .assign(**{
-          col_product:       prod_lists,
-          col_mt_by_product: mt_lists,
-      })
-      #.explode([col_product, col_mt_by_product])
-      .explode([col_product, col_mt_by_product])
+   if explodable.any():
+      df_exp = (
+         df.loc[explodable, [col_type, col_product, col_mt_by_product]]
+         .assign(**{
+             col_product:       prod_lists,
+             col_mt_by_product: mt_lists,
+         })
+         #.explode([col_product, col_mt_by_product])
+         .explode([col_product, col_mt_by_product])
+      )
+      df_exp[col_product]       = df_exp[col_product].str.strip().str.upper()
+      df_exp[col_mt_by_product] = df_exp[col_mt_by_product].str.strip()
+
+
+      # ── 5. Casteo a Decimal + rango por elemento ──────────────────────────
+      # Aqui es safe no hacer nada por que son errores nuevos
+      df_exp['_mt_dec'] = _to_decimal(df_exp[col_mt_by_product].to_numpy())
+
+      invalid_dec = df_exp['_mt_dec'].isna() & df_exp[col_mt_by_product].notna()
+      for idx in df_exp.loc[invalid_dec].index.unique():
+         val = df.at[idx, col_mt_by_product]
+         reason = f"MT_BY_PRODUCT '{val}' contiene valores no decimales"
+         report.add_error(df.at[idx, col_vessel], int(idx), col_mt_by_product, val, reason, ErrorType.INVALID_VALUE)
+         logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, val, reason)
+         mark(int(idx), col_mt_by_product)
+
+      out_of_range_mt = df_exp['_mt_dec'].apply(
+         lambda d: not pd.isna(d) and not (Decimal("0") < d < MAX_MT)
+      )
+      for idx in df_exp.loc[out_of_range_mt].index.unique():
+         val = df.at[idx, col_mt_by_product]
+         reason = f"MT_BY_PRODUCT '{val}' contiene valores fuera de rango (0, 300 000)"
+         report.add_error(df.at[idx, col_vessel], int(idx), col_mt_by_product, val, reason, ErrorType.INVALID_VALUE)
+         logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, val, reason)
+         mark(int(idx), col_mt_by_product)
+
+      # ── 6. Suma por grupo == TOTAL_MT ─────────────────────────────────────
+      # Si de casualida hubo un error en el casteo de mt_total, hay que quitarlo
+      bad_mt_idx   = df_exp.loc[invalid_dec | out_of_range_mt].index.unique()
+      bad_total_idx = df.loc[out_of_range_total].index
+      skip_sum_idx  = bad_mt_idx.union(bad_total_idx)
+
+      df_exp_sum = df_exp.loc[~df_exp.index.isin(skip_sum_idx) & ~df_exp.index.isin(bad_total_idx)]
+      mt_sums = df_exp_sum.groupby(level=0)['_mt_dec'].apply(
+         lambda s: sum(v for v in s if not pd.isna(v))
+      )
+      for idx, mt_sum in mt_sums.items():
+         total = total_dec_series.at[idx]
+         if pd.isna(total) or mt_sum == total:
+            continue
+
+         if mt_sum *Decimal('1000') == total:                                          # ← check primero
+            reason = (
+                f"La suma de los productos difiere, y es por el separador usado (la suma x 1000 da el total)"
+                f' Suma : {mt_sum}'
+                f' Total : {total}'
+            )
+            report.add_error(
+                df.at[idx, col_vessel], int(idx), col_mt_by_product,
+                df.at[idx, col_mt_by_product], reason,
+                ErrorType.INVALID_VALUE
+            )
+            logger.warning('Indice %s | %s | %s | %s', idx, col_mt_by_product, df.at[idx, col_mt_by_product], reason)
+            # Corregimos en la serie explotada para que el join final quede bien
+            # df_exp.loc[idx, '_mt_dec'] = df_exp.loc[idx, '_mt_dec'] * Decimal('1000')
+            continue                  
+
+         
+         diff_ratio = abs(mt_sum - total) / total
+         if diff_ratio <= MARGIN_THRESHOLD:
+            reason = (
+                f"La suma de los productos difiere del total"
+                f' Suma : {mt_sum}'
+                f' Total : {total}'
+                f" El margen de diferencia es menor al 20% (No se cambia en el archivo)"
+            )
+            report.add_error(df.at[idx, col_vessel], int(idx), col_mt_by_product, df.at[idx, col_mt_by_product], reason,
+                             ErrorType.INVALID_VALUE)
+            logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, str(df.at[idx, col_mt_by_product]), reason)
+         else:
+            reason = (
+                f"La suma de los productos difiere del total"
+                f' Suma : {mt_sum}'
+                f' Total : {total}'
+                f" El margen de diferencia es mayor al 20% (Se cambio en el archivo)"
+            )
+            report.add_error(df.at[idx, col_vessel], int(idx), col_mt_by_product, df.at[idx, col_mt_by_product], reason, ErrorType.INVALID_VALUE)
+            report.add_error(df.at[idx, col_vessel], int(idx), col_total_mt, df.at[idx, col_total_mt], reason, ErrorType.INVALID_VALUE)
+            logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, df.at[idx, col_mt_by_product], reason)
+            mark(int(idx), col_mt_by_product, col_total_mt)
+
+      # ── 7. Validar productos vs dict (sobre df_exp) ───────────────────────
+      # Tenemos que quitar los productos que hayan tenido problemas de NA de conversion
+      allowed_map = (
+         valid_products.groupby(level=0)["NAME"]
+         .apply(lambda s: set(s.str.upper().dropna()))
+         .to_dict()
+      )
+      bad_type_idx = set(report.idx_errors_by_column(col_type))
+      valid_exp = df_exp.loc[~type_na.reindex(df_exp.index, fill_value=False) & ~df_exp.index.isin(bad_type_idx) ].copy()
+      valid_exp["_cargo_type"] = df.loc[valid_exp.index, col_type]
+      valid_exp["_allowed"] = [
+         val in allowed_map.get(ct, set())
+         for val, ct in zip(valid_exp[col_product], valid_exp["_cargo_type"])
+      ]
+      
+      bad = valid_exp.loc[~valid_exp["_allowed"]]
+      
+      for idx in bad.index.unique():
+         original_val = df.at[idx, col_product]
+         cargo_type   = df.at[idx, col_type]
+         product      = bad.at[idx, col_product]  # puede ser Series si hay múltiples
+         products = product.tolist() if isinstance(product, pd.Series) else [product]
+         for p in products:
+            reason = f"Producto '{p}' no es válido para el tipo '{cargo_type}'"
+            report.add_warning(df.at[idx, col_vessel], idx, col_product, original_val, reason, WarningLevel.MEDIUM, WarningType.SUSPICIOUS_VALUE)
+            logger.warning('Indice %s | %s | %s | %s', idx, col_product, p, reason)
+
+   valid_rows = explodable & ~pd.Series(df.index.isin(invalid), index=df.index)
+   df.loc[valid_rows, col_product] = (
+      prod_lists.loc[valid_rows].str.join("/")
    )
-   df_exp[col_product]       = df_exp[col_product].str.strip().str.upper()
-   df_exp[col_mt_by_product] = df_exp[col_mt_by_product].str.strip()
-
-   # ── 5. Casteo a Decimal + rango por elemento ──────────────────────────
-   # Aqui es safe no hacer nada por que son errores nuevos
-   df_exp['_mt_dec'] = _to_decimal(df_exp[col_mt_by_product].to_numpy())
-
-   invalid_dec = df_exp['_mt_dec'].isna() & df_exp[col_mt_by_product].notna()
-   for idx in df_exp.loc[invalid_dec].index.unique():
-      val = df.at[idx, col_mt_by_product]
-      reason = f"MT_BY_PRODUCT '{val}' contiene valores no decimales"
-      report.add_error(df.at[idx, col_vessel], int(idx), col_mt_by_product, val, reason, ErrorType.INVALID_VALUE)
-      logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, val, reason)
-      mark(int(idx), col_mt_by_product)
-
-   out_of_range_mt = df_exp['_mt_dec'].apply(
-      lambda d: not pd.isna(d) and not (Decimal("0") < d < MAX_MT)
-   )
-   for idx in df_exp.loc[out_of_range_mt].index.unique():
-      val = df.at[idx, col_mt_by_product]
-      reason = f"MT_BY_PRODUCT '{val}' contiene valores fuera de rango (0, 300 000)"
-      report.add_error(df.at[idx, col_vessel], int(idx), col_mt_by_product, val, reason, ErrorType.INVALID_VALUE)
-      logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, val, reason)
-      mark(int(idx), col_mt_by_product)
-
-   # ── 6. Suma por grupo == TOTAL_MT ─────────────────────────────────────
-   # Si de casualida hubo un error en el casteo de mt_total, hay que quitarlo
-   bad_mt_idx   = df_exp.loc[invalid_dec | out_of_range_mt].index.unique()
-   bad_total_idx = df.loc[out_of_range_total].index
-   skip_sum_idx  = bad_mt_idx.union(bad_total_idx)
-
-   df_exp_sum = df_exp.loc[~df_exp.index.isin(skip_sum_idx) & ~df_exp.index.isin(bad_total_idx)]
-   mt_sums = df_exp_sum.groupby(level=0)['_mt_dec'].apply(
-      lambda s: sum(v for v in s if not pd.isna(v))
-   )
-   for idx, mt_sum in mt_sums.items():
-      total = total_dec_series.at[idx]
-      if pd.isna(total) or mt_sum == total:
-         continue
-       
-      diff_ratio = abs(mt_sum - total) / total
-      if diff_ratio <= MARGIN_THRESHOLD:
-         reason = (
-             f"Suma MT_BY_PRODUCT ({mt_sum}) difiere de TOTAL_MT ({total}) "
-             f"— margen {float(diff_ratio):.1%} (≤20%) (No se cambia en el archivo)"
-         )
-         report.add_error(df.at[idx, col_vessel], int(idx), col_mt_by_product, df.at[idx, col_mt_by_product], reason, ErrorType.INVALID_VALUE)
-         logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, str(df.at[idx, col_mt_by_product]), reason)
-      else:
-         reason = (
-             f"Suma MT_BY_PRODUCT ({mt_sum}) difiere de TOTAL_MT ({total}) "
-             f"— margen {float(diff_ratio):.1%} (>20%) (Se hizo el cambio en el archivo)"
-         )
-         report.add_error(df.at[idx, col_vessel], int(idx), col_mt_by_product, df.at[idx, col_mt_by_product], reason, ErrorType.INVALID_VALUE)
-         report.add_error(df.at[idx, col_vessel], int(idx), col_total_mt, df.at[idx, col_total_mt], reason, ErrorType.INVALID_VALUE)
-         logger.error('Indice %s | %s | %s | %s', idx, col_mt_by_product, df.at[idx, col_mt_by_product], reason)
-         mark(int(idx), col_mt_by_product, col_total_mt)
-
-   # ── 7. Validar productos vs dict (sobre df_exp) ───────────────────────
-   # Tenemos que quitar los productos que hayan tenido problemas de NA de conversion
-   allowed_map = (
-      valid_products.groupby(level=0)["NAME"]
-      .apply(lambda s: set(s.str.upper().dropna()))
-      .to_dict()
-   )
-   bad_type_idx = set(report.idx_errors_by_column(col_type))
-   valid_exp = df_exp.loc[~type_na.reindex(df_exp.index, fill_value=False) & ~df_exp.index.isin(bad_type_idx) ].copy()
-   valid_exp["_cargo_type"] = df.loc[valid_exp.index, col_type]
-   valid_exp["_allowed"] = [
-      val in allowed_map.get(ct, set())
-      for val, ct in zip(valid_exp[col_product], valid_exp["_cargo_type"])
-   ]
+   if explodable.any():
+      df.loc[valid_rows, col_mt_by_product] = (
+         df_exp.loc[~df_exp.index.isin(invalid)]
+         .groupby(level=0)['_mt_dec']
+         .apply(join_or_decimal)
+      )
    
-   bad = valid_exp.loc[~valid_exp["_allowed"]]
-   
-   for idx in bad.index.unique():
-      original_val = df.at[idx, col_product]
-      cargo_type   = df.at[idx, col_type]
-      product      = bad.at[idx, col_product]  # puede ser Series si hay múltiples
-      products = product.tolist() if isinstance(product, pd.Series) else [product]
-      for p in products:
-         reason = f"Producto '{p}' no es válido para el tipo '{cargo_type}'"
-         report.add_warning(df.at[idx, col_vessel], idx, col_product, original_val, reason, WarningLevel.MEDIUM, WarningType.SUSPICIOUS_VALUE)
-         logger.warning('Indice %s | %s | %s | %s', idx, col_product, p, reason)
-   
-   # ── Reemplazar inválidos + formatear válidos ───────────────────────────
    for idx, cols in invalid.items():
       for col in set(cols):
          df.at[idx, col] = None
    valid_rows = explodable & ~pd.Series(df.index.isin(invalid), index=df.index)
    df.loc[valid_rows, col_product] = (
       prod_lists.loc[valid_rows].str.join("/")
-   )
-   df.loc[valid_rows, col_mt_by_product] = (
-      df_exp.loc[~df_exp.index.isin(invalid)]
-      .groupby(level=0)['_mt_dec']
-      .apply(join_or_decimal)
    )
    mt_bp_empty = df[col_mt_by_product].isna()
    total_present = ~df[col_total_mt].isna()
@@ -638,10 +670,6 @@ def _cast_et_interval(
             ordinals * 2
            + pm_mask.astype(int)
       )  
-      #result[mascara] = (
-      #   b.map(lambda f: f.toordinal()) * 2
-      #   + pm_mask.astype(int)
-      #)
       if open_end:
          result[fecha_nula] = _OPEN_END
    
@@ -936,7 +964,7 @@ class BaseLineUpProcessor(ABC, Generic[L,R]):
          vessel_cargo,
          report,
       )
-      
+      print('Se corrio validate_cargo')      
       # --- Preparación de Series para Intervalos de Tiempo ---
       ser_ata       = df[self.columns.DATE_OF_ARRIVAL]
       ser_ata_per   = df[self.columns.DATE_OF_ARRIVAL_PERIOD]
@@ -989,9 +1017,7 @@ class BaseLineUpProcessor(ABC, Generic[L,R]):
          company_blacklist,
          report,
          current_date
-      )
-
-      
+      )      
       return df, report
    
    @abstractmethod

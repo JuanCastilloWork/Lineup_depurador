@@ -158,12 +158,21 @@ def LineUpConfigComponent():
          try:
             depurate_lineups(lineup_date)
          except Exception as ex:
-            ft.context.page.show_dialog(ft.SnackBar(f'Theres ended with an error {ex}', bgcolor=ft.Colors.RED_200))
+            ft.context.page.show_dialog(
+               ft.AlertDialog(
+                  title = ft.Text('Theres an error', color=ft.Colors.RED_200),
+                  content = ft.Text(str(ex)),
+                  actions=[ft.FilledButton('Close',on_click=lambda : ft.context.page.pop_dialog())]
+               )
+            )
             logger.error(ex)
             return 
          
-         ft.context.page.show_dialog(ft.SnackBar(f'The execution ended ', bgcolor=ft.Colors.GREEN_200))
-      
+         ft.context.page.show_dialog(
+            ft.AlertDialog(
+               title = ft.Text('The execution ends'), actions=[ft.FilledButton('close', on_click=lambda : ft.context.page.pop_dialog())]
+            )
+         )
       ft.context.page.show_dialog(ft.SnackBar('Start depuration'))
       ft.context.page.run_thread(run)
 
@@ -283,7 +292,8 @@ def LineUpConfigComponent():
          client_report_config['cod_date']
       )
       client_report.create_report(output_path /f'{client_report_config['outputname_prefix']} {lineup_date.strftime('%d.%m.%Y')}.xlsx',header_row=_config['processing']['header_row'],
-         no_data_placeholder=client_report_config['no_data_placeholder'], contact=client_report_config['contact']
+         no_data_placeholder=client_report_config['no_data_placeholder'], contact=client_report_config['contact'],
+         report_order = client_report_config.get('port_order',[])
       )
 
    async def on_create_axiliar_files(e):
@@ -295,9 +305,20 @@ def LineUpConfigComponent():
          try:
             create_auxiliar_data(Path(lineups_path))
          except Exception as ex:
-            ft.context.page.show_dialog(ft.SnackBar(f'A error hapens {ex}', bgcolor=ft.Colors.RED_400))
+            ft.context.page.show_dialog(
+               ft.AlertDialog(
+                  title = ft.Text('Theres an error', color=ft.Colors.RED_200),
+                  content = ft.Text(str(ex)),
+                  actions=[ft.FilledButton('Close',on_click=lambda : ft.context.page.pop_dialog())]
+               )
+            )
             return
-         ft.context.page.show_dialog(ft.SnackBar(f'Creation complete, result in {lineups_path}', bgcolor=ft.Colors.GREEN_400))
+         ft.context.page.show_dialog(
+            ft.AlertDialog(
+               title = ft.Text('Files created', color=ft.Colors.RED_200),
+               actions=[ft.FilledButton('Close',on_click=lambda : ft.context.page.pop_dialog())]
+            )
+         )
       
       ft.context.page.show_dialog(ft.SnackBar('Creating auxiliar files'))
       ft.context.page.run_thread(run)
@@ -311,9 +332,22 @@ def LineUpConfigComponent():
          try:
             process_lineups(Path(lineups_path), config['office_ports'], 2026)
          except Exception as ex:
-            ft.context.page.show_dialog(ft.SnackBar(f'A error hapens {ex}', bgcolor=ft.Colors.RED_400))
+            ft.context.page.show_dialog(
+               ft.AlertDialog(
+                  title = ft.Text('Theres an error', color=ft.Colors.RED_200),
+                  content = ft.Text(str(ex)),
+                  actions=[ft.FilledButton('Close',on_click=lambda : ft.context.page.pop_dialog())]
+               )
+            )
             return
-         ft.context.page.show_dialog(ft.SnackBar(f'Migration complete, result in {lineups_path}', bgcolor=ft.Colors.GREEN_400))
+
+         ft.context.page.show_dialog(
+            ft.AlertDialog(
+               title = ft.Text('Migration complete', color=ft.Colors.RED_200),
+               content = ft.Text(f'You can see the results in {lineups_path}'),
+               actions=[ft.FilledButton('Close',on_click=lambda : ft.context.page.pop_dialog())]
+            )
+         )
 
       ft.context.page.show_dialog(ft.SnackBar('Migration starts'))
       ft.context.page.run_thread(run)

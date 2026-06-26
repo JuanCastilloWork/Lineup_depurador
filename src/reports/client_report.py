@@ -329,7 +329,7 @@ class LineUpExcelReport:
       sheet.merge_cells(f'L{row+4}:O{row+5}')
       
       cell = sheet.cell(row+2,2)
-      cell.value = 'Remarks'
+      cell.value = 'REMARKS'
       cell.alignment = Alignment(horizontal="center", vertical="center")
       cell.font      = Font(name="Calibri", bold=True, size=12, color=COL_HEADER_FG)
       cell.fill = PatternFill(start_color=COL_HEADER_BG, end_color=COL_HEADER_BG, fill_type='solid')
@@ -364,17 +364,38 @@ class LineUpExcelReport:
       cell.alignment = Alignment(horizontal="center", vertical="center")
       cell.font      = Font(name="Calibri", bold=False, size=12, color=COL_HEADER_FG)
       cell.fill = PatternFill(start_color=COL_HEADER_BG, end_color=COL_HEADER_BG, fill_type='solid')
+
+   def _resolve_sheet_order(self, report_order: list) -> list[tuple[str, any]]:
+      """
+      Devuelve los (port_name, port_bundle) en el orden correcto:
+      1. Primero los puertos de report_order que existan en el bundle
+      2. Luego el resto del bundle que no estaba en report_order
+      """
+      ordered = []
+      seen = set()
+
+      for port in report_order:
+          port_bundle = self._bundle.get(port)
+          if port_bundle is not None:
+              ordered.append((port, port_bundle))
+              seen.add(port)
+
+      for port_name, port_bundle in self._bundle.items():
+          if port_name not in seen:
+              ordered.append((port_name, port_bundle))
+
+      return ordered
    
    def create_report(
       self, output_path : Path = Path('daily_lineup.xlsx'), header_row : int = 12,
       logo_path : Path = Path('./templates/assets/company_logo.png'),
-      no_data_placeholder : str = 'theres no vessels', contact : dict = {}
+      no_data_placeholder : str = 'theres no vessels', contact : dict = {}, report_order : list = []
    ):
 
       wb = Workbook()
       wb.remove(wb.active)
- 
-      for port_name, port_bundle in self._bundle.items():
+         
+      for port_name, port_bundle in self._resolve_sheet_order(report_order):
          layout_cls  = port_bundle.layout
          report      = port_bundle.report
          error_index = self._build_error_index(report)
