@@ -168,3 +168,4 @@ main.spec
 
 *.xlsx
 *.log.*
+*.spec

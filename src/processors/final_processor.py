@@ -165,30 +165,23 @@ class PostProcessor:
              result,
              "TBC"
          )
+
+      
       col_name = Columns.PIER
-      col = df[col_name]
+      
       s = (
-         col.astype("string")
-         .str.strip()
-         .str.replace(r"\s+", "", regex=True)
-      )
-      s = (
-         s.str.replace(r"[\\/\-_.:,;|]+", "/", regex=True)
-         .str.replace(r"/+", "/", regex=True)   # evitar //// 
-         .str.strip("/")                        # quitar / inicio/final
-      )
-      is_empty = s.isna() | (s == "")
-      is_valid = s.str.fullmatch(r"\d+(\/\d+)*", na=False)
-      is_pure_number = s.str.fullmatch(r"\d+", na=False)
-      df[col_name] = s.astype(object)
-      df.loc[~is_valid & ~is_empty, col_name] = None
-      df.loc[is_pure_number, col_name] = (
-          s[is_pure_number]
-          .astype(int)
+          df[col_name]
+          .astype("string")
+          .str.strip()
+          .str.replace(r"\s+", "", regex=True)
       )
       
-      # Vacíos → "TBC"
-      df.loc[is_empty, col_name] = "TBC"      
+      is_empty = s.isna() | (s == "")
+      is_numeric = s.str.isnumeric()
+      
+      df[col_name] = s.astype(object)
+      df.loc[is_numeric, col_name] = s.loc[is_numeric].astype(int)
+      df.loc[is_empty, col_name] = "TBC"     
       df = self._fill_na(df) 
       return df
 
