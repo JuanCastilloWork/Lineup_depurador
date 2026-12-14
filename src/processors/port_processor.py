@@ -285,8 +285,13 @@ def _validate_cargo(
 
    # ── Masks base ────────────────────────────────────────────────────────
    type_na  = df[col_type].isna()
-   prod_na  = df[col_product].isna()
-   mt_bp_na = df[col_mt_by_product].isna()
+
+   prod_na = df[col_product].isna() | df[col_product].str.strip().eq("")
+   
+   mt_bp_na = (
+       df[col_mt_by_product].isna()
+       | df[col_mt_by_product].str.strip().eq("")
+   )   
    total_na = df[col_total_mt].isna()
 
    # ── 1. TYPE NA + PRODUCT no NA ────────────────────────────────────────
@@ -322,9 +327,12 @@ def _validate_cargo(
    # ── 3. Conteo de partes desigual ──────────────────────────────────────
    # En esta parte ya garantizamos que da igual los problemas de conversion por que quitamos los nas de ambos lados
    both_present = ~prod_na & ~mt_bp_na
-   count_mismatch = both_present & (
-      prod_lists.str.len() != mt_lists.str.len()
-   )
+
+   
+   prod_len = df[col_product].str.split(SEP).str.len().fillna(0)
+   mt_len = df[col_mt_by_product].str.split(SEP).str.len().fillna(0)
+   
+   count_mismatch = both_present & prod_len.ne(mt_len)   
    for idx, prod, mt in df.loc[count_mismatch, [col_product, col_mt_by_product]].itertuples():
       reason = (
          f"Cantidad de productos ({len(SEP.split(str(prod)))}) "

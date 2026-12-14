@@ -8,6 +8,7 @@ import flet as ft
 import json
 import re
 from typing import Callable
+import traceback
 
 HEX_PATTERN = re.compile(r'^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$')
 
@@ -166,6 +167,10 @@ def LineUpConfigComponent():
                )
             )
             logger.error(ex)
+            error = traceback.format_exc()
+            logger.error(error)
+            print(error)
+
             return 
          
          ft.context.page.show_dialog(

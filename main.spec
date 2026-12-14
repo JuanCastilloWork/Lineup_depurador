@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['src\\main.py'],
+    ['src/main.py'],
     pathex=[],
     binaries=[],
     datas=[],
@@ -35,5 +35,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    version='C:\\Users\\JUANCA~1\\AppData\\Local\\Temp\\3102577a-29b0-4c83-b607-a1d0e03f9857',
+    version='C:/Users/JUANCA~1/AppData/Local/Temp/9edc55de-247f-48ae-8280-0b2e84bed5cb',
 )
